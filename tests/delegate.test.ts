@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { delegate, DelegateEvent, debounce, dispatch, throttle, pierce } from '@/index.ts';
+import { delegate, Delegate, DelegateEvent, debounce, dispatch, throttle, pierce } from '@/index.ts';
 import type { DelegateEventListener } from '@/index.ts';
 
 describe('delegate', () => {
@@ -79,6 +79,76 @@ describe('delegate', () => {
     expect(result.counter).toBe(0);
   });
 
+  it('should register the same handler only once across on and one', () => {
+    const calls: string[] = [];
+    const twice = () => calls.push('one, one');
+    const onFirst = () => calls.push('on, one');
+    const oneFirst = () => calls.push('one, on');
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document)
+      .one('click', '.div1', twice)
+      .one('click', '.div1', twice)
+      .on('click', '.div1', onFirst)
+      .one('click', '.div1', onFirst)
+      .one('click', '.div1', oneFirst)
+      .on('click', '.div1', oneFirst);
+    div1?.click();
+    expect(calls).toEqual(['one, one', 'on, one', 'one, on']);
+
+    div1?.click();
+    expect(calls).toEqual(['one, one', 'on, one', 'one, on', 'on, one']);
+  });
+
+  it('should execute a one-time listener only once when an earlier handler dispatches the same event', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const fire = () => div1?.dispatchEvent(new Event('nested', { bubbles: true }));
+    let depth = 0;
+
+    delegate(document)
+      .on('nested', '.div1', () => {
+        if (depth++ === 0) {
+          fire();
+        }
+      })
+      .one('nested', '.div1', () => result.counter++);
+    fire();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should keep a handler that is registered again before its one-time registration runs', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const handler = () => result.counter++;
+
+    delegate(document)
+      .one('click', '.div1', () => {
+        delegate(document).off('click', '.div1', handler).on('click', '.div1', handler);
+      })
+      .one('click', '.div1', handler);
+    div1?.click();
+    div1?.click();
+
+    expect(result.counter).toBe(2);
+  });
+
+  it('should allow a one-time listener to register itself again', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const handler = () => {
+      result.counter++;
+      delegate(document).one('click', '.div1', handler);
+    };
+
+    delegate(document).one('click', '.div1', handler);
+    div1?.click();
+    div1?.click();
+
+    expect(result.counter).toBe(2);
+  });
+
   it('should remove specific event handler with off', () => {
     const result = { counter: 0 };
     const handler1 = () => result.counter++;
@@ -155,6 +225,36 @@ describe('delegate', () => {
     document.querySelector<HTMLElement>('.div1')?.click();
 
     expect(result.counter).toBe(0);
+  });
+
+  it('should remove nothing with off when a selector or a handler comes without an event name', () => {
+    const result = { counter: 0 };
+    const handler = () => result.counter++;
+
+    delegate(document).on('click', '.div1', handler);
+    // @ts-expect-error A selector requires an event name
+    delegate(document).off(undefined, '.div1');
+    // @ts-expect-error A handler requires an event name
+    delegate(document).off(undefined, '.div1', handler);
+    // @ts-expect-error A handler requires an event name
+    delegate(document).off(undefined, handler);
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should remove only the handlers of the empty event name with off', () => {
+    const calls: string[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document)
+      .on('click', '.div1', () => calls.push('click'))
+      .on('', '.div1', () => calls.push('empty'))
+      .off('');
+    div1?.click();
+    div1?.dispatchEvent(new Event('', { bubbles: true }));
+
+    expect(calls).toEqual(['click']);
   });
 
   it('should handle preventDefault correctly', () => {
@@ -314,6 +414,14 @@ describe('delegate', () => {
     // Event handlers should not fire after clear
     document.querySelector<HTMLElement>('.div1')?.click();
     expect(result.counter).toBe(0);
+  });
+
+  it('should keep the cached instance when another instance for the same target is cleared', () => {
+    const cached = delegate(document.body);
+
+    new Delegate(document.body).clear();
+
+    expect(delegate(document.body)).toBe(cached);
   });
 
   it('should expose originalEvent property (deprecated)', async () => {

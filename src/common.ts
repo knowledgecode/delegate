@@ -4,7 +4,16 @@ export type DelegateEventListener<T extends Event = Event> = (ev: DelegateEvent<
 
 export interface Subscriber {
   selectors: string[] | undefined;
+
+  /**
+   * The function passed to on() or one(). Duplicate checks and off() compare this one.
+   */
   handler: DelegateEventListener;
+
+  /**
+   * The function to call: the handler itself, or the wrapper one() puts around it.
+   */
+  listener: DelegateEventListener;
 }
 
 /**
@@ -106,8 +115,8 @@ export const handleEvent = (ev: Event, baseTarget: EventTarget, subscribers: Sub
   const targets = path.slice(0, end || path.length);
 
   // Settle every match before the first handler runs, so a handler that changes the DOM does not redirect the event.
-  const matched = subscribers.map(({ selectors, handler }) => ({
-    handler,
+  const matched = subscribers.map(({ selectors, listener }) => ({
+    listener,
     // The innermost match. At the baseTarget only handlers without selectors run.
     target: targets.find((target, index) => {
       return target === baseTarget ? !selectors : selectors && matches(lineage, index, selectors);
@@ -117,8 +126,8 @@ export const handleEvent = (ev: Event, baseTarget: EventTarget, subscribers: Sub
   for (const target of targets.filter(t => matched.some(m => m.target === t))) {
     const delegateEvent = new DelegateEvent(ev, target);
 
-    for (const { handler } of matched.filter(m => m.target === target)) {
-      handler.call(target, delegateEvent);
+    for (const { listener } of matched.filter(m => m.target === target)) {
+      listener.call(target, delegateEvent);
       if (delegateEvent.abort) {
         break;
       }
@@ -130,12 +139,37 @@ export const handleEvent = (ev: Event, baseTarget: EventTarget, subscribers: Sub
 };
 
 /**
+ * Checks if the CSS selector is valid.
+ * @param selector - The CSS selector to check.
+ * @returns True if the selector is valid, false otherwise.
+ */
+const isValidSelector = (selector: string) => {
+  try {
+    document.createDocumentFragment().querySelector(selector);
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
+
+/**
  * Parses a CSS selector string into an array of selectors.
  * @param selector - A CSS selector string that may contain multiple selectors separated by '>>'.
- * @returns An array of selectors in reverse order.
+ * @returns An array of selectors in reverse order, or undefined if the selector is empty.
+ * @throws SyntaxError if any selector is invalid.
  */
-export const parseSelector = (selector: string) => {
-  return selector.split(' >> ').map(s => s.trim()).reverse();
+export const parseSelector = (selector: string | undefined) => {
+  if (!selector) {
+    return undefined;
+  }
+
+  const selectors = selector.split(' >> ').map(s => s.trim()).reverse();
+  const invalid = selectors.find(s => !isValidSelector(s));
+
+  if (invalid !== undefined) {
+    throw new SyntaxError(`'${invalid}' is not a valid selector.`);
+  }
+  return selectors;
 };
 
 /**
@@ -147,24 +181,6 @@ export const parseEventName = (eventName: string) => {
   const passive = eventName.endsWith(':passive');
 
   return [passive ? eventName.slice(0, -':passive'.length) : eventName, passive] as const;
-};
-
-/**
- * Validates the provided CSS selectors.
- * @param selectors - An array of CSS selector strings to validate.
- * @returns An error message if any selector is invalid, otherwise undefined.
- */
-export const validateSelectors = (selectors: string[] | undefined) => {
-  const fragment = document.createDocumentFragment();
-
-  for (const selector of selectors ?? []) {
-    try {
-      fragment.querySelector(selector);
-    } catch (e) {
-      return `'${selector}' is not a valid selector.`;
-    }
-  }
-  return undefined;
 };
 
 /**

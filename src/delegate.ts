@@ -1,5 +1,4 @@
-import { DelegateEvent } from './event.ts';
-import { handleEvent, parseEventName, parseSelector, validateSelectors, compareSelectors } from './common.ts';
+import { handleEvent, parseEventName, parseSelector, compareSelectors } from './common.ts';
 import type { DelegateEventListener, Subscriber } from './common.ts';
 
 export { DelegateEvent } from './event.ts';
@@ -18,13 +17,22 @@ type EventType<K extends EventName> =
     ? WindowEventMap[StripPassive<K>]
     : StripPassive<K> extends keyof DocumentEventMap
       ? DocumentEventMap[StripPassive<K>]
-      : StripPassive<K> extends keyof GlobalEventHandlersEventMap
-        ? GlobalEventHandlersEventMap[StripPassive<K>]
-        : Event;
+      : Event;
 
 const delegatorCache = new WeakMap<Target, Delegate>();
 
-const onceHandlers = new WeakMap<DelegateEventListener, DelegateEventListener | undefined>();
+/**
+ * Separates the optional selector from the handler in the arguments of on(), one(), and off().
+ * @param arg1 - CSS selector for delegation or event handler function.
+ * @param arg2 - Event handler function.
+ * @returns A tuple of the selector and the handler. The selector is empty when arg1 is the handler.
+ */
+const parseArgs = (
+  arg1: string | DelegateEventListener | undefined,
+  arg2: DelegateEventListener | undefined
+): [string | undefined, DelegateEventListener | undefined] => {
+  return typeof arg1 === 'function' ? ['', arg1] : [arg1, arg2];
+};
 
 export class Delegate {
   private readonly baseTarget: Target;
@@ -44,15 +52,74 @@ export class Delegate {
   }
 
   /**
-   * Internal event listener function that handles event delegation.
-   * @param passive - Whether the event is using passive mode or not.
-   * @param ev - The native event object that was triggered.
+   * Registers the native listener for the specified event name.
+   * @param eventName - Name of the event to listen for.
    */
-  private listener (passive: boolean, ev: Event) {
-    const subsc = this.subscriberCache.get(`${ev.type}${passive ? ':passive' : ''}`);
-    // If there are subscribers for this event type, start handling from the event target.
-    if (subsc) {
-      handleEvent(ev, this.baseTarget, subsc);
+  private attach (eventName: string) {
+    const [type, passive] = parseEventName(eventName);
+    const listener = (ev: Event) => {
+      const subsc = this.subscriberCache.get(eventName);
+
+      if (subsc) {
+        handleEvent(ev, this.baseTarget, subsc);
+      }
+    };
+
+    this.baseTarget.addEventListener(type, listener, { capture: true, passive });
+    this.listenerCache.set(eventName, listener);
+  }
+
+  /**
+   * Removes the subscribers and the native listener for the specified event name.
+   * @param eventName - Name of the event to remove.
+   */
+  private detach (eventName: string) {
+    const listener = this.listenerCache.get(eventName);
+
+    if (listener) {
+      this.baseTarget.removeEventListener(parseEventName(eventName)[0], listener, { capture: true });
+    }
+    this.listenerCache.delete(eventName);
+    this.subscriberCache.delete(eventName);
+  }
+
+  /**
+   * Adds a subscriber unless the same handler is already registered with the same event name and selector.
+   * @param eventName - Name of the event to listen for.
+   * @param selector - CSS selector for delegation.
+   * @param handler - Event handler function passed by the caller.
+   * @param listener - Function to call when the event matches.
+   */
+  private subscribe (
+    eventName: string,
+    selector: string | undefined,
+    handler: DelegateEventListener,
+    listener: DelegateEventListener
+  ) {
+    const selectors = parseSelector(selector);
+    const subsc = this.subscriberCache.get(eventName) ?? [];
+
+    if (!subsc.some(s => s.handler === handler && compareSelectors(s.selectors, selectors))) {
+      // Replace the array rather than mutate it: a dispatch in progress keeps iterating the previous one.
+      this.subscriberCache.set(eventName, [...subsc, { selectors, handler, listener }]);
+      if (!this.listenerCache.has(eventName)) {
+        this.attach(eventName);
+      }
+    }
+  }
+
+  /**
+   * Keeps only the subscribers that satisfy the predicate, and removes the native listener if none are left.
+   * @param eventName - Name of the event to remove subscribers from.
+   * @param predicate - Function that returns true for a subscriber to keep.
+   */
+  private retain (eventName: string, predicate: (subscriber: Subscriber) => boolean) {
+    const subsc = (this.subscriberCache.get(eventName) ?? []).filter(predicate);
+
+    if (subsc.length > 0) {
+      this.subscriberCache.set(eventName, subsc);
+    } else {
+      this.detach(eventName);
     }
   }
 
@@ -87,30 +154,11 @@ export class Delegate {
    * @param [arg2] - Event handler function to be executed.
    * @returns Current delegate instance for chaining.
    */
-  on <TEventName extends EventName>(
-    eventName: TEventName,
-    arg1: string | DelegateEventListener<EventType<TEventName>>,
-    arg2?: DelegateEventListener<EventType<TEventName>>
-  ) {
-    const selector = typeof arg1 === 'function' ? '' : arg1;
-    const handler = typeof arg1 === 'function' ? arg1 : arg2;
-    const subsc = this.subscriberCache.get(eventName) ?? [];
-    const selectors = selector ? parseSelector(selector) : undefined;
-    const error = validateSelectors(selectors);
+  on (eventName: string, arg1: string | DelegateEventListener, arg2?: DelegateEventListener) {
+    const [selector, handler] = parseArgs(arg1, arg2);
 
-    if (error) {
-      throw new SyntaxError(error);
-    }
-    if (handler && !subsc.some(s => compareSelectors(s.selectors, selectors) && s.handler === handler)) {
-      // Replace the array rather than mutate it: a dispatch in progress keeps iterating the previous one.
-      this.subscriberCache.set(eventName, [...subsc, { selectors, handler: handler as DelegateEventListener }]);
-      if (!this.listenerCache.has(eventName)) {
-        const [type, passive] = parseEventName(eventName);
-        const listener2 = this.listener.bind(this, passive);
-
-        this.listenerCache.set(eventName, listener2);
-        this.baseTarget.addEventListener(type, listener2, { capture: true, passive });
-      }
+    if (handler) {
+      this.subscribe(eventName, selector, handler, handler);
     }
     return this;
   }
@@ -146,32 +194,43 @@ export class Delegate {
    * @param [arg2] - Event handler function to be executed once.
    * @returns Current delegate instance for chaining.
    */
-  one <TEventName extends EventName>(
-    eventName: TEventName,
-    arg1: string | DelegateEventListener<EventType<TEventName>>,
-    arg2?: DelegateEventListener<EventType<TEventName>>
-  ) {
-    const selector = typeof arg1 === 'function' ? '' : arg1;
-    const handler = typeof arg1 === 'function' ? arg1 : arg2;
-    const handler2 = (ev: DelegateEvent<EventType<TEventName>>) => {
-      this.off(eventName, selector, handler2);
-      handler?.call(ev.delegateTarget, ev);
-    };
+  one (eventName: string, arg1: string | DelegateEventListener, arg2?: DelegateEventListener) {
+    const [selector, handler] = parseArgs(arg1, arg2);
 
-    onceHandlers.set(handler2 as DelegateEventListener, handler as DelegateEventListener | undefined);
-    return this.on(eventName, selector, handler2);
+    if (handler) {
+      let called = false;
+      const listener: DelegateEventListener = ev => {
+        // An outer dispatch keeps iterating its own subscribers after a nested one has already called this handler.
+        if (!called) {
+          called = true;
+          // Remove this registration only: the same handler may have been registered again during this dispatch.
+          this.retain(eventName, s => s.listener !== listener);
+          handler.call(ev.delegateTarget, ev);
+        }
+      };
+
+      this.subscribe(eventName, selector, handler, listener);
+    }
+    return this;
   }
 
   /**
-   * Removes event listeners based on the specified parameters.
+   * Removes all event listeners for the specified event, or for every event if omitted.
    * @param [eventName] - Name of the event to remove.
-   * @param [selector] - CSS selector for delegation.
+   * @returns Current delegate instance for chaining.
+   */
+  off (eventName?: EventName): Delegate;
+
+  /**
+   * Removes event listeners based on the specified parameters.
+   * @param eventName - Name of the event to remove.
+   * @param selector - CSS selector for delegation.
    * @param [handler] - Event handler function to remove.
    * @returns Current delegate instance for chaining.
    */
   off <TEventName extends EventName>(
-    eventName?: TEventName,
-    selector?: string,
+    eventName: TEventName,
+    selector: string | undefined,
     handler?: DelegateEventListener<EventType<TEventName>>
   ): Delegate;
 
@@ -193,68 +252,31 @@ export class Delegate {
    * @param [arg2] - Event handler function to remove.
    * @returns Current delegate instance for chaining.
    */
-  off <TEventName extends EventName>(
-    eventName?: TEventName,
-    arg1?: string | DelegateEventListener<EventType<TEventName>>,
-    arg2?: DelegateEventListener<EventType<TEventName>>
-  ) {
-    const selector = typeof arg1 === 'function' ? '' : arg1;
-    const handler = typeof arg1 === 'function' ? arg1 : arg2;
+  off (eventName?: string, arg1?: string | DelegateEventListener, arg2?: DelegateEventListener) {
+    const [selector, handler] = parseArgs(arg1, arg2);
 
-    /**
-     * Helper function to remove an event listener from the base event target.
-     * @param _listener - The listener function to remove.
-     * @param _eventName - The event name to remove the listener from.
-     */
-    const removeEventListener = (_listener: EventListener, _eventName: EventName) => {
-      this.baseTarget.removeEventListener(parseEventName(_eventName)[0], _listener, { capture: true });
-    };
-
-    if (eventName) {
-      const selectors = selector ? parseSelector(selector) : undefined;
-      const error = validateSelectors(selectors);
-
-      if (error) {
-        throw new SyntaxError(error);
+    if (typeof eventName === 'string') {
+      const selectors = parseSelector(selector);
+      // Keep a subscriber that differs from the specified selector or handler.
+      this.retain(eventName, s => {
+        return selector !== undefined && !compareSelectors(s.selectors, selectors) || !!handler && s.handler !== handler;
+      });
+    } else if (selector === undefined && !handler) {
+      for (const name of this.listenerCache.keys()) {
+        this.detach(name);
       }
-
-      const subsc: Subscriber[] = [];
-
-      for (const subscriber of this.subscriberCache.get(eventName) ?? []) {
-        // Keep subscriber if it doesn't match the removal criteria:
-        // - If selector is specified and doesn't match
-        // - If handler is specified and matches neither the subscriber's handler nor the one it wraps via one()
-        if (selector !== undefined && !compareSelectors(subscriber.selectors, selectors)
-          || handler && handler !== subscriber.handler && handler !== onceHandlers.get(subscriber.handler)) {
-          subsc.push(subscriber);
-        }
-      }
-      if (subsc.length > 0) {
-        this.subscriberCache.set(eventName, subsc);
-      } else {
-        this.subscriberCache.delete(eventName);
-
-        const listener = this.listenerCache.get(eventName);
-
-        if (listener) {
-          this.listenerCache.delete(eventName);
-          removeEventListener(listener, eventName);
-        }
-      }
-    } else {
-      this.subscriberCache.clear();
-      this.listenerCache.forEach(removeEventListener);
-      this.listenerCache.clear();
     }
     return this;
   }
 
   /**
-   * Clears all event listeners and removes the delegator from cache.
+   * Clears all event listeners and removes this instance from the cache if it is the cached one.
    */
   clear () {
     this.off();
-    delegatorCache.delete(this.baseTarget);
+    if (delegatorCache.get(this.baseTarget) === this) {
+      delegatorCache.delete(this.baseTarget);
+    }
   }
 }
 
