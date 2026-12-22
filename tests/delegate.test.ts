@@ -589,8 +589,6 @@ describe('debounce', () => {
     // Should execute only once with the last event
     expect(result.counter).toBe(1);
     expect(result.lastValue).toBe('input');
-
-    vi.useRealTimers();
   });
 
   it('should reset debounce timer on subsequent calls', () => {
@@ -616,8 +614,6 @@ describe('debounce', () => {
 
     // Should execute once
     expect(result.counter).toBe(1);
-
-    vi.useRealTimers();
   });
 
   it('should preserve this context in debounced function', () => {
@@ -633,8 +629,6 @@ describe('debounce', () => {
     vi.advanceTimersByTime(100);
 
     expect(context.result).toBe(42);
-
-    vi.useRealTimers();
   });
 });
 
@@ -658,8 +652,6 @@ describe('throttle', () => {
     vi.advanceTimersByTime(100);
     handler(event);
     expect(result.counter).toBe(2);
-
-    vi.useRealTimers();
   });
 
   it('should execute immediately on first call', () => {
@@ -677,8 +669,6 @@ describe('throttle', () => {
 
     expect(result.counter).toBe(1);
     expect(result.firstCallTime).toBe(startTime);
-
-    vi.useRealTimers();
   });
 
   it('should preserve this context in throttled function', () => {
@@ -692,8 +682,6 @@ describe('throttle', () => {
     handler.call(context, event);
 
     expect(context.result).toBe(99);
-
-    vi.useRealTimers();
   });
 
   it('should allow execution after interval passes', () => {
@@ -719,8 +707,6 @@ describe('throttle', () => {
     vi.advanceTimersByTime(100);
     handler(event);
     expect(result.counter).toBe(3);
-
-    vi.useRealTimers();
   });
 });
 
@@ -1027,8 +1013,6 @@ describe('event traversal', () => {
     vi.advanceTimersByTime(100);
 
     expect(result.counter).toBe(1);
-
-    vi.useRealTimers();
   });
 
   it('should reach a selector from a text node target', () => {
