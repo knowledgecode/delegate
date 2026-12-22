@@ -1,16 +1,25 @@
-export interface DetailObject {
+/**
+ * Marks the detail of an event sent by pierce(). Symbol.for() returns the same symbol to every copy of this library on the page,
+ * so an event sent by a component that bundles its own copy is recognized too.
+ */
+export const PIERCE = Symbol.for('delegate:pierce');
+
+export interface PierceDetail {
+  [PIERCE]: true;
   nativeEvent: Event;
   target: EventTarget | null;
   data: unknown;
 }
 
 /**
- * Type guard to check if the detail is a DetailObject.
- * @param detail - The detail to check.
- * @returns True if the detail is a DetailObject, false otherwise.
+ * Type guard to check if the event was sent by pierce() or dispatch().
+ * @param ev - The event to check.
+ * @returns True if the event carries a PierceDetail, false otherwise.
  */
-export const isDetailObject = (detail: unknown): detail is DetailObject => {
-  return typeof detail === 'object' && detail !== null && 'nativeEvent' in detail && 'target' in detail;
+export const isPierceEvent = (ev: Event): ev is CustomEvent<PierceDetail> => {
+  const detail: unknown = ev instanceof CustomEvent ? ev.detail : undefined;
+
+  return typeof detail === 'object' && detail !== null && PIERCE in detail;
 };
 
 export class DelegateEvent<T extends Event = Event> {
@@ -54,7 +63,7 @@ export class DelegateEvent<T extends Event = Event> {
    * @param delegateTarget - The delegate target associated with the event.
    */
   constructor (ev: T, delegateTarget: EventTarget | null) {
-    if (ev instanceof CustomEvent && isDetailObject(ev.detail)) {
+    if (isPierceEvent(ev)) {
       // eslint-disable-next-line @typescript-eslint/no-deprecated
       this.originalEvent = this.nativeEvent = ev.detail.nativeEvent as T;
       this.target = ev.detail.target;

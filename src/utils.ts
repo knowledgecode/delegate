@@ -1,5 +1,5 @@
-import { DelegateEvent } from './event.ts';
-import type { DetailObject } from './event.ts';
+import { DelegateEvent, PIERCE } from './event.ts';
+import type { PierceDetail } from './event.ts';
 
 /**
  * Dispatches a bubbling, composed CustomEvent whose detail carries the source event, its target, and data.
@@ -9,10 +9,11 @@ import type { DetailObject } from './event.ts';
  * @param data - Data to be included in the event detail.
  */
 const redispatch = (destination: EventTarget, eventName: string, ev: Event | DelegateEvent, data: unknown) => {
-  destination.dispatchEvent(new CustomEvent<DetailObject>(eventName, {
+  destination.dispatchEvent(new CustomEvent<PierceDetail>(eventName, {
     bubbles: true,
     composed: true,
     detail: {
+      [PIERCE]: true,
       nativeEvent: ev instanceof DelegateEvent ? ev.nativeEvent : ev,
       // A DelegateEvent keeps the target it captured during dispatch; a native event's target is retargeted,
       // and becomes null after dispatch when it lies in a shadow tree.

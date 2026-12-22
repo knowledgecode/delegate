@@ -1,4 +1,4 @@
-import { DelegateEvent, isDetailObject } from './event.ts';
+import { DelegateEvent, isPierceEvent } from './event.ts';
 
 export type DelegateEventListener<T extends Event = Event> = (ev: DelegateEvent<T>) => void;
 
@@ -58,8 +58,8 @@ const getParentNode = (target: EventTarget) => {
  * @returns The target element of the event, or null if not available.
  */
 export const getTarget = (ev: Event) => {
-  // If the event is a CustomEvent with a detail object, return the target from the detail.
-  return ev instanceof CustomEvent && isDetailObject(ev.detail) ? ev.detail.target : ev.composedPath()[0];
+  // An event sent by pierce() carries the original target in its detail.
+  return isPierceEvent(ev) ? ev.detail.target : ev.composedPath()[0];
 };
 
 /**

@@ -438,6 +438,21 @@ describe('pierce', () => {
 
     expect(eventType).toBe('test-event');
   });
+
+  it('should not treat a CustomEvent with nativeEvent and target in its detail as pierced', () => {
+    const events: DelegateEvent[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const detail = { nativeEvent: 'mine', target: null, data: 1 };
+    const event = new CustomEvent('custom-event', { bubbles: true, detail });
+
+    delegate(document).on('custom-event', '.div1', evt => events.push(evt));
+    div1?.dispatchEvent(event);
+
+    expect(events).toHaveLength(1);
+    expect(events[0].detail).toBe(detail);
+    expect(events[0].nativeEvent).toBe(event);
+    expect(events[0].target).toBe(div1);
+  });
 });
 
 describe('debounce', () => {
