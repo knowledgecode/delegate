@@ -78,7 +78,7 @@ Creates or retrieves a delegate instance for the specified event target.
 
 - baseTarget
   - type: `Window | Document | Element | DocumentFragment`
-  - The base event target for delegation. This is the root element where event listeners are registered using event capture.
+  - The base event target for delegation. This is the root element where event listeners are registered.
 
 ```typescript
 import { delegate } from '@knowledgecode/delegate';
@@ -92,7 +92,9 @@ if (doc1 === doc2) {
 }
 ```
 
-> **Note**: Create instances with `delegate()` rather than `new Delegate()`. An instance created with `new Delegate()` is not registered in the internal cache, yet its `clear()` still removes the cached instance for the same target, leaving that instance's handlers unreachable through `delegate()`.
+> **Note**: Create instances with `delegate()` rather than `new Delegate()`. An instance created with `new Delegate()` is not registered in the internal cache, so `delegate()` never returns it and its handlers can only be removed through the instance itself.
+
+Handlers for a bubbling event run while the event bubbles, from the inner element to the outer one. When several base targets are nested, the handlers of the inner one run first. As with any native listener, an event stopped by a native listener on the way does not reach the base target. Selectors are matched when the event reaches the base target, so a listener that has already moved or removed the element, or changed its classes, can change which handlers are called.
 
 ### `on(eventName, selector, handler)`
 
@@ -122,6 +124,12 @@ delegate(document.body)
     alert('The body is clicked');
   });
 ```
+
+Registering the same handler again with the same event name and selector has no effect, whether it was registered with `on()` or `one()`.
+
+When nested elements match the same selector, the handler is called only for the innermost one. This differs from jQuery, which also calls it for each matching ancestor.
+
+> **Note**: An event that does not bubble, such as `focus` or `mouseenter`, is handled only at its original target. A handler with a selector is called when the target itself matches the selector, but a handler without a selector is not called for an event on a descendant of the base target. Use a bubbling counterpart such as `focusin` or `mouseover` for that.
 
 #### DelegateEventListener
 
@@ -153,15 +161,15 @@ Adds a one-time event listener that will be automatically removed after executio
 ```typescript
 import { delegate } from '@knowledgecode/delegate';
 
-delegate(document.querySelector('.container'))
+delegate(document.body)
   .one('click', '#button', () => {
     alert('The button is clicked!');
   });
 
 // Omit the selector when the base event target itself handles the event:
-delegate(document.querySelector('.container'))
+delegate(document.body)
   .one('click', () => {
-    alert('The container is clicked');
+    alert('The body is clicked');
   });
 ```
 
@@ -208,7 +216,9 @@ delegate(document.body).off('click');
 delegate(document.body).off();
 ```
 
-> **Note**: Removing a handler with `off()` while an event is being dispatched does not affect that dispatch. The removed handler can still be called for the current event; the removal takes effect from the next event.
+A selector or a handler requires an event name. A call such as `off(undefined, '#button')` is a type error in TypeScript and removes nothing at runtime.
+
+> **Note**: Calling `on()` or `off()` on a delegate instance that is already handling an event does not affect the current event; the change takes effect from the next one. An outer delegate that the event has not reached yet uses the change immediately.
 
 ### `clear()`
 
@@ -257,7 +267,7 @@ delegate(document)
 
 ### `stopPropagation()`
 
-Stops the propagation of the event.
+Stops the propagation of the event. The remaining handlers for the same element are still called, but the handlers for its ancestors are not. For a bubbling event, this includes the delegates and native listeners of outer elements.
 
 ```typescript
 delegate(document)
@@ -271,7 +281,7 @@ delegate(document)
 
 ### `stopImmediatePropagation()`
 
-Stops the propagation of the event and prevents any further listeners from being called. Event handlers for the same element are called in the order they were registered. If `stopImmediatePropagation` is executed in an earlier event handler, subsequent event handlers will not be called.
+Stops the propagation of the event and prevents any further listeners from being called. For a bubbling event, this includes the listeners registered later on the same base target. Event handlers for the same element are called in the order they were registered. If `stopImmediatePropagation` is executed in an earlier event handler, subsequent event handlers will not be called.
 
 ```typescript
 delegate(document)
@@ -282,6 +292,8 @@ delegate(document)
     // This event handler will not be called
   });
 ```
+
+> **Note**: For an event that does not bubble, both methods affect only the handlers of the same delegate instance and event name.
 
 ### `nativeEvent`
 
@@ -373,7 +385,7 @@ Pierces an event through shadow DOM boundaries by dispatching a custom event to 
 
 - destination
   - type: `HTMLElement`
-  - The target to pierce the event to.
+  - The target to pierce the event to. It must be the component that contains the original target of the event, because handlers are matched from the original target upward. Handlers on an unrelated element are not called.
 - ev
   - type: `Event | DelegateEvent`
   - The native event or DelegateEvent instance to be pierced.
@@ -386,8 +398,13 @@ import { pierce } from '@knowledgecode/delegate';
 
 // Inside a Web Component
 class MyComponent extends HTMLElement {
-  connectedCallback() {
-    this.shadowRoot.querySelector('input').addEventListener('change', (evt) => {
+  constructor() {
+    super();
+
+    const root = this.attachShadow({ mode: 'open' });
+
+    root.innerHTML = '<input type="checkbox">';
+    root.querySelector('input')?.addEventListener('change', (evt) => {
       // Pierce the change event to the Light DOM
       pierce(this, evt);
     });
@@ -432,12 +449,12 @@ Throttle function to limit the execution of a function to once every specified i
   - The time in milliseconds to wait before allowing the function to be called again.
 
 ```typescript
-import { delegate, throttle, DelegateEvent } from '@knowledgecode/delegate';
+import { delegate, throttle } from '@knowledgecode/delegate';
 
 delegate(window)
-  .on('scroll', throttle((evt: DelegateEvent) => {
+  .on('scroll', throttle(() => {
     // Throttle scroll events and process every 100ms
-    console.log((evt.target as Window).scrollY);
+    console.log(window.scrollY);
   }, 100));
 ```
 
@@ -492,7 +509,7 @@ delegate(document)
   });
 ```
 
-`>>` is a custom selector that represents Shadow DOM boundaries. Since CSS selectors cannot normally pierce Shadow DOM boundaries, specifying `my-component .check` would not receive events. While this library allows you to receive events by simply specifying `.check`, when multiple `.check` elements exist, you can narrow down the event source by specifying `my-component >> .check`, which is convenient.
+`>>` is a custom selector that can cross Shadow DOM boundaries. In `A >> B`, `B` matches the element and `A` matches one of its ancestors, whether or not there is a Shadow DOM boundary between them. An element in a slot also has the slot and the elements around it as ancestors. Since CSS selectors cannot normally pierce Shadow DOM boundaries, specifying `my-component .check` would not receive events. While this library allows you to receive events by simply specifying `.check`, when multiple `.check` elements exist, you can narrow down the event source by specifying `my-component >> .check`, which is convenient.
 
 The `>>` selector also supports nested Web Components:
 
@@ -502,6 +519,18 @@ import { delegate } from '@knowledgecode/delegate';
 delegate(document)
   .on('change', 'div other-component >> my-component >> .check', () => {
     console.log('This is a change event propagated from the checkbox in my-component inside other-component under div');
+  });
+```
+
+The selector is split at every `>>` surrounded by spaces, even inside an attribute value. Escape it when a value contains it:
+
+```typescript
+import { delegate } from '@knowledgecode/delegate';
+
+// Matches <button data-label="a >> b">
+delegate(document)
+  .on('click', '[data-label="a \\>\\> b"]', () => {
+    alert('Clicked!');
   });
 ```
 
@@ -517,7 +546,7 @@ delegate(document)
   });
 ```
 
-`touchstart:passive` is clearly distinguished from `touchstart`. When removing this event handler with `off()`, you must specify `touchstart:passive` rather than `touchstart` for the `eventName`.
+`touchstart:passive` is clearly distinguished from `touchstart`. When removing this event handler with `off()`, you must specify `touchstart:passive` rather than `touchstart` for the `eventName`. The two are also separate listeners when propagation is stopped: `stopPropagation()` in a `touchstart` handler does not stop the `touchstart:passive` handlers of the same base target.
 
 ## Method Chaining
 
