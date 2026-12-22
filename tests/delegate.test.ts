@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { delegate, DelegateEvent, debounce, throttle, pierce } from '@/index.ts';
+import { delegate, DelegateEvent, debounce, dispatch, throttle, pierce } from '@/index.ts';
 import type { DelegateEventListener } from '@/index.ts';
 
 describe('delegate', () => {
@@ -744,6 +744,146 @@ describe('event traversal', () => {
     document.querySelector<HTMLInputElement>('.div1 > input')?.click();
 
     expect(result.counter).toBe(0);
+  });
+
+  it('should match the outer selectors of a >> chain in order', () => {
+    const calls: string[] = [];
+
+    delegate(document)
+      .on('click', '.div1 >> .div2 >> button', () => calls.push('reversed'))
+      .on('click', '.div2 >> .div1 >> button', () => calls.push('ordered'));
+    box1Button()?.click();
+
+    expect(calls).toEqual(['ordered']);
+  });
+
+  it('should match an outer selector of a >> chain in the same shadow tree', () => {
+    const result = { counter: 0 };
+
+    delegate(document).on('click', 'div:not([class]) >> .check1', () => result.counter++);
+    box1Root()?.querySelector<HTMLInputElement>('.check1')?.click();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should not match one element with two selectors of a >> chain', () => {
+    const result = { counter: 0 };
+
+    delegate(document).on('click', '.div1 >> div.div1', () => result.counter++);
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(result.counter).toBe(0);
+  });
+
+  it('should follow the slot that a slotted element is assigned to', () => {
+    const calls: string[] = [];
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+
+    host.className = 'host';
+    host.innerHTML = '<button>slotted</button>';
+    root.innerHTML = '<section class="frame"><slot></slot></section>';
+    document.body.append(host);
+
+    delegate(root)
+      .on('click', '.host', () => calls.push('host'))
+      .on('click', '.frame', () => calls.push('frame'))
+      .on('click', '.frame >> button', () => calls.push('frame >> button'))
+      .on('click', () => calls.push('root'));
+    host.querySelector('button')?.click();
+
+    expect(calls).toEqual(['frame >> button', 'frame', 'root']);
+  });
+
+  it('should match a >> chain through the slot of a closed shadow tree', () => {
+    const calls: string[] = [];
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'closed' });
+
+    host.innerHTML = '<button>slotted</button>';
+    root.innerHTML = '<section class="frame"><slot></slot></section>';
+    document.body.append(host);
+
+    delegate(root).on('click', '.frame >> button', () => calls.push('inside'));
+    delegate(document).on('click', '.frame >> button', () => calls.push('outside'));
+    host.querySelector('button')?.click();
+
+    expect(calls).toEqual(['inside']);
+  });
+
+  it('should handle an event in a very deep tree', () => {
+    const calls: string[] = [];
+    const root = document.createElement('div');
+    const leaf = Array.from({ length: 20000 }).reduce<HTMLElement>(parent => {
+      return parent.appendChild(document.createElement('div'));
+    }, root);
+
+    leaf.className = 'leaf';
+    delegate(root)
+      .on('deep', '.leaf', () => calls.push('leaf'))
+      .on('deep', '.none >> .leaf', () => calls.push('none'))
+      .on('deep', () => calls.push('root'));
+    leaf.dispatchEvent(new Event('deep', { bubbles: true }));
+
+    expect(calls).toEqual(['leaf', 'root']);
+  });
+
+  it('should call the handlers of the window for an event forwarded to it', () => {
+    const calls: string[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(window)
+      .on('forwarded', '.div1', () => calls.push('div1'))
+      .on('forwarded', () => calls.push('window'));
+    div1?.addEventListener('click', evt => {
+      // eslint-disable-next-line @typescript-eslint/no-deprecated
+      dispatch(window, 'forwarded', evt);
+    });
+    div1?.click();
+
+    expect(calls).toEqual(['div1', 'window']);
+  });
+
+  it('should call the ancestor handlers after a handler removes the element', () => {
+    const calls: string[] = [];
+
+    delegate(document)
+      .on('click', '.div1', evt => {
+        calls.push('div1');
+        (evt.delegateTarget as Element).remove();
+      })
+      .on('click', '.div2', () => calls.push('div2'))
+      .on('click', () => calls.push('document'));
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(calls).toEqual(['div1', 'div2', 'document']);
+  });
+
+  it('should keep to the original path after a handler moves the element', () => {
+    const calls: string[] = [];
+    const aside = document.createElement('aside');
+
+    document.body.append(aside);
+    delegate(document)
+      .on('click', '.div1', evt => {
+        calls.push('div1');
+        aside.append(evt.delegateTarget as Element);
+      })
+      .on('click', 'aside', () => calls.push('aside'))
+      .on('click', '.div2', () => calls.push('div2'));
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(calls).toEqual(['div1', 'div2']);
+  });
+
+  it('should call a handler only for the innermost element that matches its selector', () => {
+    const targets: unknown[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document).on('click', 'div', evt => targets.push(evt.delegateTarget));
+    div1?.click();
+
+    expect(targets).toEqual([div1]);
   });
 
   it('should not call a handler added during the same dispatch', () => {

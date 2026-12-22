@@ -8,95 +8,123 @@ export interface Subscriber {
 }
 
 /**
- * Checks if the target element matches the provided CSS selectors.
- * @param target - The element to check against the selectors.
- * @param selectors - An array of CSS selector strings to match against the target element.
- * @returns True if the target matches the selectors, false otherwise.
+ * Gets the next node up the tree in the order an event travels.
+ * @param target - The event target to get the parent of.
+ * @returns The assigned slot of a slotted node, the host of a shadow root, the window of a document, the parent of any other node, or null if none exists.
  */
-const matches = (target: Element, selectors: string[]) => {
-  let current = target;
-
-  if (!current.matches(selectors[0])) {
-    return false;
+const getParent = (target: EventTarget): EventTarget | null => {
+  if (target instanceof ShadowRoot) {
+    return target.host;
   }
-  if (selectors.length > 1) {
-    for (const selector of selectors.slice(1)) {
-      do {
-        const root = current.getRootNode();
+  if (target instanceof Document) {
+    return window;
+  }
+  if (target instanceof Element || target instanceof Text) {
+    return target.assignedSlot ?? target.parentNode;
+  }
+  return target instanceof Node ? target.parentNode : null;
+};
 
-        if (root instanceof ShadowRoot) {
-          current = root.host;
-        } else if (current.closest(selector)) {
-          break;
-        } else {
-          return false;
-        }
-      } while (!current.closest(selector));
+/**
+ * Gets the node and its ancestors in the order an event travels.
+ * @param target - The event target to start from.
+ * @returns The node followed by its ancestors, or an empty array if the target is null.
+ */
+export const getTreePath = (target: EventTarget | null) => {
+  const path = target ? [target] : [];
+
+  // The loop also visits the nodes it appends, so it climbs until there is no parent left.
+  for (const node of path) {
+    const parent = getParent(node);
+
+    if (parent) {
+      path.push(parent);
     }
   }
-  return true;
+  return path;
 };
 
 /**
- * Gets the next event target up the tree.
- * @param target - The event target to get the parent of.
- * @returns The host of a shadow root, the window of a document, the parent of any other node, or null if none exists.
+ * Checks if the node is an element that matches the CSS selector.
+ * @param node - The node to check against the selector.
+ * @param selector - The CSS selector to match.
+ * @returns True if the node matches the selector, false otherwise.
  */
-const getParentNode = (target: EventTarget) => {
-  return target instanceof ShadowRoot
-    ? target.host
-    : target instanceof Document
-      ? window
-      : target instanceof Node
-        ? target.parentNode
-        : null;
+const isMatch = (node: EventTarget, selector: string) => node instanceof Element && node.matches(selector);
+
+/**
+ * Checks if a node of the lineage matches the provided CSS selectors.
+ * @param lineage - The nodes from the event target outward.
+ * @param index - The index of the node to check. The nodes after it are its ancestors.
+ * @param selectors - An array of CSS selector strings, innermost first. Each one after the first must match an ancestor of the element the previous one matched.
+ * @returns True if the node matches the selectors, false otherwise.
+ */
+const matches = (lineage: EventTarget[], index: number, [innermost, ...outers]: string[]) => {
+  if (!isMatch(lineage[index], innermost)) {
+    return false;
+  }
+
+  // Walk up the ancestors, dropping the first remaining selector each time an ancestor matches it.
+  const unmatched = lineage.slice(index + 1).reduce((rest, node) => {
+    return rest.length > 0 && isMatch(node, rest[0]) ? rest.slice(1) : rest;
+  }, outers);
+
+  return unmatched.length === 0;
 };
 
 /**
- * Returns the target element of the event.
- * @param ev - The event object to extract the target from.
- * @returns The target element of the event, or null if not available.
+ * Gets the nodes the event travels through, starting from its original target.
+ * @param ev - The event object being dispatched.
+ * @returns The path of the event. For an event sent by pierce(), the path from the source element is followed by the rest of the dispatched event's own path.
  */
-export const getTarget = (ev: Event) => {
-  // An event sent by pierce() carries the original target in its detail.
-  return isPierceEvent(ev) ? ev.detail.target : ev.composedPath()[0];
+const getEventPath = (ev: Event) => {
+  const nativePath = ev.composedPath();
+
+  if (!isPierceEvent(ev)) {
+    return nativePath;
+  }
+
+  const { path } = ev.detail;
+  const index = path.findIndex(node => nativePath.indexOf(node) >= 0);
+
+  return index < 0 ? path : [...path.slice(0, index), ...nativePath.slice(nativePath.indexOf(path[index]))];
 };
 
 /**
  * Handles event delegation by processing subscribers based on target matching and event propagation.
  * @param ev - The event object that was triggered.
- * @param target - The event target element on which the event was originally triggered.
  * @param baseTarget - The base EventTarget for event delegation.
  * @param subscribers - An array of subscriber objects containing event listener information.
  */
-export const handleEvent = (ev: Event, target: EventTarget, baseTarget: EventTarget, subscribers: Subscriber[]) => {
-  const delegateEvent = new DelegateEvent(ev, target);
-  const subsc: Subscriber[] = [];
+export const handleEvent = (ev: Event, baseTarget: EventTarget, subscribers: Subscriber[]) => {
+  const path = getEventPath(ev);
+  // A >> chain can also match beyond the path: a non-composed event ends at its shadow root, but the host is still an ancestor.
+  const lineage = [...path, ...getTreePath(getParent(path[path.length - 1]))];
+  // A non-bubbling event is handled only at its target.
+  const end = ev.bubbles ? path.indexOf(baseTarget) + 1 : 1;
+  // The path does not reach the baseTarget when the source element was already detached at the time of the pierce() call.
+  const targets = path.slice(0, end || path.length);
 
-  for (const subscriber of subscribers) {
-    // If propagation has been aborted, skip further processing.
-    if (delegateEvent.abort) {
-      break;
-    }
-    // At the baseTarget only handlers without selectors run, and no subscriber is kept, so traversal ends there.
-    if (target === baseTarget) {
-      if (!subscriber.selectors) {
-        subscriber.handler.call(target, delegateEvent);
+  // Settle every match before the first handler runs, so a handler that changes the DOM does not redirect the event.
+  const matched = subscribers.map(({ selectors, handler }) => ({
+    handler,
+    // The innermost match. At the baseTarget only handlers without selectors run.
+    target: targets.find((target, index) => {
+      return target === baseTarget ? !selectors : selectors && matches(lineage, index, selectors);
+    })
+  }));
+
+  for (const target of targets.filter(t => matched.some(m => m.target === t))) {
+    const delegateEvent = new DelegateEvent(ev, target);
+
+    for (const { handler } of matched.filter(m => m.target === target)) {
+      handler.call(target, delegateEvent);
+      if (delegateEvent.abort) {
+        break;
       }
-    } else if (subscriber.selectors && target instanceof Element && matches(target, subscriber.selectors)) {
-      subscriber.handler.call(target, delegateEvent);
-    } else {
-      // Keep the subscriber for the ancestors.
-      subsc.push(subscriber);
     }
-  }
-
-  // If propagation is not stopped and there are remaining subscribers, continue up the DOM tree.
-  if (subsc.length > 0 && !delegateEvent.stop) {
-    const parentNode = getParentNode(target);
-
-    if (parentNode) {
-      handleEvent(ev, parentNode, baseTarget, subsc);
+    if (delegateEvent.stop) {
+      break;
     }
   }
 };

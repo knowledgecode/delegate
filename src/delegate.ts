@@ -1,5 +1,5 @@
 import { DelegateEvent } from './event.ts';
-import { getTarget, handleEvent, parseEventName, parseSelector, validateSelectors, compareSelectors } from './common.ts';
+import { handleEvent, parseEventName, parseSelector, validateSelectors, compareSelectors } from './common.ts';
 import type { DelegateEventListener, Subscriber } from './common.ts';
 
 export { DelegateEvent } from './event.ts';
@@ -51,12 +51,8 @@ export class Delegate {
   private listener (passive: boolean, ev: Event) {
     const subsc = this.subscriberCache.get(`${ev.type}${passive ? ':passive' : ''}`);
     // If there are subscribers for this event type, start handling from the event target.
-    if (subsc && ev.currentTarget) {
-      const target = getTarget(ev);
-
-      if (target) {
-        handleEvent(ev, target, ev.currentTarget, subsc);
-      }
+    if (subsc) {
+      handleEvent(ev, this.baseTarget, subsc);
     }
   }
 

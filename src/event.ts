@@ -8,6 +8,11 @@ export interface PierceDetail {
   [PIERCE]: true;
   nativeEvent: Event;
   target: EventTarget | null;
+
+  /**
+   * The source element and its ancestors at the time of the pierce() call.
+   */
+  path: EventTarget[];
   data: unknown;
 }
 

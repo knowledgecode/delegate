@@ -1,3 +1,4 @@
+import { getTreePath } from './common.ts';
 import { DelegateEvent, PIERCE } from './event.ts';
 import type { PierceDetail } from './event.ts';
 
@@ -18,6 +19,8 @@ const redispatch = (destination: EventTarget, eventName: string, ev: Event | Del
       // A DelegateEvent keeps the target it captured during dispatch; a native event's target is retargeted,
       // and becomes null after dispatch when it lies in a shadow tree.
       target: ev.target,
+      // Settled here rather than by each delegate: a handler that detaches the source element must not hide the event from the outer delegates.
+      path: getTreePath(ev.target),
       data
     }
   }));
