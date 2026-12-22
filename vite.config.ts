@@ -25,7 +25,6 @@ export default defineConfig({
   },
   plugins: [
     dts({
-      include: ['src/**/*'],
       tsconfigPath: './tsconfig.build.json'
     })
   ],

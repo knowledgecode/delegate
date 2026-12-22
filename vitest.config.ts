@@ -11,8 +11,7 @@ export default defineConfig({
   test: {
     browser: {
       enabled: true,
-      provider: playwright({
-      }),
+      provider: playwright(),
       instances: [
         {
           browser: 'chromium',
@@ -20,7 +19,6 @@ export default defineConfig({
         }
       ]
     },
-    globals: true,
     setupFiles: ['./tests/setup.ts']
   }
 });
