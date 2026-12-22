@@ -1,9 +1,8 @@
 import { beforeEach, afterEach, vi } from 'vitest';
-import './assets/my-box1';
-import './assets/my-box2';
+import './assets/my-box1.ts';
 import type { LitElement } from 'lit';
 
-import { delegate } from '../src/index.ts';
+import { delegate } from '@/index.ts';
 
 // Setup DOM structure for tests
 beforeEach(async () => {

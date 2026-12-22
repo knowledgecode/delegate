@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { delegate, DelegateEvent, debounce, throttle, pierce } from '@/index.ts';
+import { delegate, Delegate, DelegateEvent, debounce, dispatch, throttle, pierce } from '@/index.ts';
 import type { DelegateEventListener } from '@/index.ts';
 
 describe('delegate', () => {
@@ -79,6 +79,76 @@ describe('delegate', () => {
     expect(result.counter).toBe(0);
   });
 
+  it('should register the same handler only once across on and one', () => {
+    const calls: string[] = [];
+    const twice = () => calls.push('one, one');
+    const onFirst = () => calls.push('on, one');
+    const oneFirst = () => calls.push('one, on');
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document)
+      .one('click', '.div1', twice)
+      .one('click', '.div1', twice)
+      .on('click', '.div1', onFirst)
+      .one('click', '.div1', onFirst)
+      .one('click', '.div1', oneFirst)
+      .on('click', '.div1', oneFirst);
+    div1?.click();
+    expect(calls).toEqual(['one, one', 'on, one', 'one, on']);
+
+    div1?.click();
+    expect(calls).toEqual(['one, one', 'on, one', 'one, on', 'on, one']);
+  });
+
+  it('should execute a one-time listener only once when an earlier handler dispatches the same event', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const fire = () => div1?.dispatchEvent(new Event('nested', { bubbles: true }));
+    let depth = 0;
+
+    delegate(document)
+      .on('nested', '.div1', () => {
+        if (depth++ === 0) {
+          fire();
+        }
+      })
+      .one('nested', '.div1', () => result.counter++);
+    fire();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should keep a handler that is registered again before its one-time registration runs', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const handler = () => result.counter++;
+
+    delegate(document)
+      .one('click', '.div1', () => {
+        delegate(document).off('click', '.div1', handler).on('click', '.div1', handler);
+      })
+      .one('click', '.div1', handler);
+    div1?.click();
+    div1?.click();
+
+    expect(result.counter).toBe(2);
+  });
+
+  it('should allow a one-time listener to register itself again', () => {
+    const result = { counter: 0 };
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const handler = () => {
+      result.counter++;
+      delegate(document).one('click', '.div1', handler);
+    };
+
+    delegate(document).one('click', '.div1', handler);
+    div1?.click();
+    div1?.click();
+
+    expect(result.counter).toBe(2);
+  });
+
   it('should remove specific event handler with off', () => {
     const result = { counter: 0 };
     const handler1 = () => result.counter++;
@@ -155,6 +225,36 @@ describe('delegate', () => {
     document.querySelector<HTMLElement>('.div1')?.click();
 
     expect(result.counter).toBe(0);
+  });
+
+  it('should remove nothing with off when a selector or a handler comes without an event name', () => {
+    const result = { counter: 0 };
+    const handler = () => result.counter++;
+
+    delegate(document).on('click', '.div1', handler);
+    // @ts-expect-error A selector requires an event name
+    delegate(document).off(undefined, '.div1');
+    // @ts-expect-error A handler requires an event name
+    delegate(document).off(undefined, '.div1', handler);
+    // @ts-expect-error A handler requires an event name
+    delegate(document).off(undefined, handler);
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should remove only the handlers of the empty event name with off', () => {
+    const calls: string[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document)
+      .on('click', '.div1', () => calls.push('click'))
+      .on('', '.div1', () => calls.push('empty'))
+      .off('');
+    div1?.click();
+    div1?.dispatchEvent(new Event('', { bubbles: true }));
+
+    expect(calls).toEqual(['click']);
   });
 
   it('should handle preventDefault correctly', () => {
@@ -316,6 +416,14 @@ describe('delegate', () => {
     expect(result.counter).toBe(0);
   });
 
+  it('should keep the cached instance when another instance for the same target is cleared', () => {
+    const cached = delegate(document.body);
+
+    new Delegate(document.body).clear();
+
+    expect(delegate(document.body)).toBe(cached);
+  });
+
   it('should expose originalEvent property (deprecated)', async () => {
     const result = new Promise(resolve => {
       delegate(document).on('click', '.div1', evt => {
@@ -438,6 +546,21 @@ describe('pierce', () => {
 
     expect(eventType).toBe('test-event');
   });
+
+  it('should not treat a CustomEvent with nativeEvent and target in its detail as pierced', () => {
+    const events: DelegateEvent[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+    const detail = { nativeEvent: 'mine', target: null, data: 1 };
+    const event = new CustomEvent('custom-event', { bubbles: true, detail });
+
+    delegate(document).on('custom-event', '.div1', evt => events.push(evt));
+    div1?.dispatchEvent(event);
+
+    expect(events).toHaveLength(1);
+    expect(events[0].detail).toBe(detail);
+    expect(events[0].nativeEvent).toBe(event);
+    expect(events[0].target).toBe(div1);
+  });
 });
 
 describe('debounce', () => {
@@ -466,8 +589,6 @@ describe('debounce', () => {
     // Should execute only once with the last event
     expect(result.counter).toBe(1);
     expect(result.lastValue).toBe('input');
-
-    vi.useRealTimers();
   });
 
   it('should reset debounce timer on subsequent calls', () => {
@@ -493,8 +614,6 @@ describe('debounce', () => {
 
     // Should execute once
     expect(result.counter).toBe(1);
-
-    vi.useRealTimers();
   });
 
   it('should preserve this context in debounced function', () => {
@@ -510,8 +629,6 @@ describe('debounce', () => {
     vi.advanceTimersByTime(100);
 
     expect(context.result).toBe(42);
-
-    vi.useRealTimers();
   });
 });
 
@@ -535,8 +652,6 @@ describe('throttle', () => {
     vi.advanceTimersByTime(100);
     handler(event);
     expect(result.counter).toBe(2);
-
-    vi.useRealTimers();
   });
 
   it('should execute immediately on first call', () => {
@@ -554,8 +669,6 @@ describe('throttle', () => {
 
     expect(result.counter).toBe(1);
     expect(result.firstCallTime).toBe(startTime);
-
-    vi.useRealTimers();
   });
 
   it('should preserve this context in throttled function', () => {
@@ -569,8 +682,6 @@ describe('throttle', () => {
     handler.call(context, event);
 
     expect(context.result).toBe(99);
-
-    vi.useRealTimers();
   });
 
   it('should allow execution after interval passes', () => {
@@ -596,8 +707,6 @@ describe('throttle', () => {
     vi.advanceTimersByTime(100);
     handler(event);
     expect(result.counter).toBe(3);
-
-    vi.useRealTimers();
   });
 });
 
@@ -731,6 +840,146 @@ describe('event traversal', () => {
     expect(result.counter).toBe(0);
   });
 
+  it('should match the outer selectors of a >> chain in order', () => {
+    const calls: string[] = [];
+
+    delegate(document)
+      .on('click', '.div1 >> .div2 >> button', () => calls.push('reversed'))
+      .on('click', '.div2 >> .div1 >> button', () => calls.push('ordered'));
+    box1Button()?.click();
+
+    expect(calls).toEqual(['ordered']);
+  });
+
+  it('should match an outer selector of a >> chain in the same shadow tree', () => {
+    const result = { counter: 0 };
+
+    delegate(document).on('click', 'div:not([class]) >> .check1', () => result.counter++);
+    box1Root()?.querySelector<HTMLInputElement>('.check1')?.click();
+
+    expect(result.counter).toBe(1);
+  });
+
+  it('should not match one element with two selectors of a >> chain', () => {
+    const result = { counter: 0 };
+
+    delegate(document).on('click', '.div1 >> div.div1', () => result.counter++);
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(result.counter).toBe(0);
+  });
+
+  it('should follow the slot that a slotted element is assigned to', () => {
+    const calls: string[] = [];
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+
+    host.className = 'host';
+    host.innerHTML = '<button>slotted</button>';
+    root.innerHTML = '<section class="frame"><slot></slot></section>';
+    document.body.append(host);
+
+    delegate(root)
+      .on('click', '.host', () => calls.push('host'))
+      .on('click', '.frame', () => calls.push('frame'))
+      .on('click', '.frame >> button', () => calls.push('frame >> button'))
+      .on('click', () => calls.push('root'));
+    host.querySelector('button')?.click();
+
+    expect(calls).toEqual(['frame >> button', 'frame', 'root']);
+  });
+
+  it('should match a >> chain through the slot of a closed shadow tree', () => {
+    const calls: string[] = [];
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'closed' });
+
+    host.innerHTML = '<button>slotted</button>';
+    root.innerHTML = '<section class="frame"><slot></slot></section>';
+    document.body.append(host);
+
+    delegate(root).on('click', '.frame >> button', () => calls.push('inside'));
+    delegate(document).on('click', '.frame >> button', () => calls.push('outside'));
+    host.querySelector('button')?.click();
+
+    expect(calls).toEqual(['inside']);
+  });
+
+  it('should handle an event in a very deep tree', () => {
+    const calls: string[] = [];
+    const root = document.createElement('div');
+    const leaf = Array.from({ length: 20000 }).reduce<HTMLElement>(parent => {
+      return parent.appendChild(document.createElement('div'));
+    }, root);
+
+    leaf.className = 'leaf';
+    delegate(root)
+      .on('deep', '.leaf', () => calls.push('leaf'))
+      .on('deep', '.none >> .leaf', () => calls.push('none'))
+      .on('deep', () => calls.push('root'));
+    leaf.dispatchEvent(new Event('deep', { bubbles: true }));
+
+    expect(calls).toEqual(['leaf', 'root']);
+  });
+
+  it('should call the handlers of the window for an event forwarded to it', () => {
+    const calls: string[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(window)
+      .on('forwarded', '.div1', () => calls.push('div1'))
+      .on('forwarded', () => calls.push('window'));
+    div1?.addEventListener('click', evt => {
+      // eslint-disable-next-line @typescript-eslint/no-deprecated
+      dispatch(window, 'forwarded', evt);
+    });
+    div1?.click();
+
+    expect(calls).toEqual(['div1', 'window']);
+  });
+
+  it('should call the ancestor handlers after a handler removes the element', () => {
+    const calls: string[] = [];
+
+    delegate(document)
+      .on('click', '.div1', evt => {
+        calls.push('div1');
+        (evt.delegateTarget as Element).remove();
+      })
+      .on('click', '.div2', () => calls.push('div2'))
+      .on('click', () => calls.push('document'));
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(calls).toEqual(['div1', 'div2', 'document']);
+  });
+
+  it('should keep to the original path after a handler moves the element', () => {
+    const calls: string[] = [];
+    const aside = document.createElement('aside');
+
+    document.body.append(aside);
+    delegate(document)
+      .on('click', '.div1', evt => {
+        calls.push('div1');
+        aside.append(evt.delegateTarget as Element);
+      })
+      .on('click', 'aside', () => calls.push('aside'))
+      .on('click', '.div2', () => calls.push('div2'));
+    document.querySelector<HTMLElement>('.div1')?.click();
+
+    expect(calls).toEqual(['div1', 'div2']);
+  });
+
+  it('should call a handler only for the innermost element that matches its selector', () => {
+    const targets: unknown[] = [];
+    const div1 = document.querySelector<HTMLElement>('.div1');
+
+    delegate(document).on('click', 'div', evt => targets.push(evt.delegateTarget));
+    div1?.click();
+
+    expect(targets).toEqual([div1]);
+  });
+
   it('should not call a handler added during the same dispatch', () => {
     const result = { counter: 0 };
     const handler = () => result.counter++;
@@ -764,8 +1013,6 @@ describe('event traversal', () => {
     vi.advanceTimersByTime(100);
 
     expect(result.counter).toBe(1);
-
-    vi.useRealTimers();
   });
 
   it('should reach a selector from a text node target', () => {
@@ -780,5 +1027,156 @@ describe('event traversal', () => {
     text.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(result.counter).toBe(1);
+  });
+});
+
+describe('event propagation', () => {
+  const setup = () => {
+    const outer = document.querySelector<HTMLElement>('.div2');
+    const inner = document.querySelector<HTMLElement>('.div1');
+    const input = document.querySelector<HTMLInputElement>('.div1 > input');
+
+    if (!outer || !inner || !input) {
+      throw new Error('Element not available');
+    }
+    return { calls: [] as string[], outer, inner, input };
+  };
+
+  it('should call the handlers of an inner delegate before those of an outer one', () => {
+    const { calls, inner, input } = setup();
+
+    delegate(document).on('click', 'input', () => calls.push('document'));
+    delegate(inner).on('click', 'input', () => calls.push('inner'));
+    input.click();
+
+    expect(calls).toEqual(['inner', 'document']);
+  });
+
+  it('should keep an event stopped by an inner delegate from outer delegates and native listeners', () => {
+    const { calls, outer, inner, input } = setup();
+
+    outer.addEventListener('click', () => calls.push('native'));
+    delegate(document).on('click', 'input', () => calls.push('document'));
+    delegate(inner)
+      .on('click', 'input', evt => {
+        calls.push('inner');
+        evt.stopPropagation();
+      })
+      .on('click', 'input', () => calls.push('inner, same element'));
+    input.click();
+
+    expect(calls).toEqual(['inner', 'inner, same element']);
+  });
+
+  it('should stop only the passive handlers registered later with stopImmediatePropagation', () => {
+    const { calls, outer, input } = setup();
+
+    delegate(document)
+      .on('click', 'input', evt => {
+        calls.push('click');
+        evt.stopImmediatePropagation();
+      })
+      .on('click:passive', 'input', () => calls.push('later passive'));
+    delegate(outer)
+      .on('mousedown:passive', 'input', () => calls.push('earlier passive'))
+      .on('mousedown', 'input', evt => {
+        calls.push('mousedown');
+        evt.stopImmediatePropagation();
+      });
+    input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    input.click();
+
+    expect(calls).toEqual(['earlier passive', 'mousedown', 'click']);
+  });
+
+  it('should call the passive handlers of the same base after stopPropagation', () => {
+    const { calls, input } = setup();
+
+    delegate(document)
+      .on('click', 'input', evt => {
+        calls.push('click');
+        evt.stopPropagation();
+      })
+      .on('click', '.div1', () => calls.push('click, ancestor'))
+      .on('click:passive', '.div1', () => calls.push('passive, ancestor'));
+    input.click();
+
+    expect(calls).toEqual(['click', 'passive, ancestor']);
+  });
+
+  it('should not keep a non-bubbling event from its target when an outer delegate stops it', () => {
+    const { calls, inner, input } = setup();
+
+    input.addEventListener('focus', () => calls.push('native'));
+    delegate(document).on('focus', 'input', evt => {
+      calls.push('document');
+      evt.stopImmediatePropagation();
+    });
+    delegate(inner).on('focus', 'input', () => calls.push('inner'));
+    input.dispatchEvent(new FocusEvent('focus'));
+
+    expect(calls).toEqual(['document', 'inner', 'native']);
+  });
+
+  it('should match a >> chain along the original path after an inner delegate moves the element', () => {
+    const { calls, inner, input } = setup();
+    const aside = document.createElement('aside');
+
+    document.body.append(aside);
+    delegate(inner).on('click', 'input', () => aside.append(input));
+    delegate(document)
+      .on('click', 'aside >> input', () => calls.push('aside'))
+      .on('click', '.div1 >> input', () => calls.push('div1'));
+    input.click();
+
+    expect(calls).toEqual(['div1']);
+  });
+
+  it('should call the outer delegates after an inner one removes the source element of a pierced event', () => {
+    const { calls } = setup();
+    const box1 = document.querySelector<HTMLElement>('.box1');
+    const check1 = box1?.shadowRoot?.querySelector<HTMLInputElement>('.check1');
+
+    if (!box1 || !check1) {
+      throw new Error('Element not available');
+    }
+
+    check1.addEventListener('change', evt => {
+      pierce(box1, evt);
+    });
+    delegate(box1).on('change', '.check1', () => {
+      calls.push('box1');
+      check1.remove();
+    });
+    delegate(document)
+      .on('change', '.div1', () => calls.push('div1'))
+      .on('change', '.box1 >> .check1', () => calls.push('box1 >> check1'))
+      .on('change', () => calls.push('document'));
+    check1.click();
+
+    expect(calls).toEqual(['box1', 'box1 >> check1', 'div1', 'document']);
+  });
+
+  it('should stop the event sent by pierce rather than its source event', () => {
+    const { calls, inner } = setup();
+    const box1 = document.querySelector<HTMLElement>('.box1');
+    const root = box1?.shadowRoot;
+
+    if (!box1 || !root) {
+      throw new Error('Element not available');
+    }
+
+    root.addEventListener('change', () => calls.push('source'));
+    delegate(root).on('change', '.check1', evt => {
+      pierce(box1, evt);
+    });
+    delegate(inner).on('change', '.check1', evt => {
+      calls.push('inner');
+      evt.stopPropagation();
+    });
+    delegate(document).on('change', '.check1', () => calls.push('document'));
+    root.querySelector<HTMLInputElement>('.check1')?.click();
+
+    expect(calls).toEqual(['source', 'inner']);
   });
 });
