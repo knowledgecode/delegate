@@ -21,11 +21,7 @@ export default defineConfig(
       '@stylistic': stylistic
     },
     languageOptions: {
-      ecmaVersion: 2015,
       sourceType: 'module',
-      globals: {
-        self: 'readonly'
-      },
       parserOptions: {
         projectService: true
       }
@@ -36,10 +32,6 @@ export default defineConfig(
       '@typescript-eslint/no-unused-vars': ['error', { caughtErrors: 'none' }],
       '@typescript-eslint/restrict-template-expressions': ['error', { allowNever: true }],
       '@typescript-eslint/unified-signatures': ['error', { ignoreDifferentlyNamedParameters: true }],
-//      '@typescript-eslint/no-loop-func': 'error',
-//      '@typescript-eslint/no-shadow': 'error',
-//      '@typescript-eslint/no-unused-expressions': 'error',
-//      '@typescript-eslint/no-use-before-define': 'error',
 
       'accessor-pairs': 'error',
       'array-callback-return': 'error',
@@ -111,7 +103,6 @@ export default defineConfig(
       'unicode-bom': 'error',
       'yoda': 'error',
 
-      '@stylistic/array-bracket-spacing': ['warn', 'never'],
       '@stylistic/arrow-spacing': 'warn',
       '@stylistic/block-spacing': 'warn',
       '@stylistic/comma-dangle': 'warn',
@@ -129,6 +120,7 @@ export default defineConfig(
       '@stylistic/keyword-spacing': 'warn',
       '@stylistic/linebreak-style': 'warn',
       '@stylistic/lines-between-class-members': 'warn',
+      '@stylistic/list-style': ['warn', { overrides: { '()': 'off', '<>': 'off' } }],
       '@stylistic/member-delimiter-style': ['warn', { multiline: { delimiter: 'semi', requireLast: true }, singleline: { delimiter: 'semi', requireLast: false } }],
       '@stylistic/new-parens': 'warn',
       '@stylistic/no-extra-parens': ['warn', 'functions'],
@@ -140,8 +132,6 @@ export default defineConfig(
       '@stylistic/no-trailing-spaces': 'warn',
       '@stylistic/no-whitespace-before-property': 'warn',
       '@stylistic/nonblock-statement-body-position': 'warn',
-      '@stylistic/object-curly-newline': 'warn',
-      '@stylistic/object-curly-spacing': ['warn', 'always'],
       '@stylistic/padding-line-between-statements': 'warn',
       '@stylistic/quotes': ['warn', 'single'],
       '@stylistic/rest-spread-spacing': 'warn',
