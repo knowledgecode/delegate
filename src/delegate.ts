@@ -19,6 +19,11 @@ type EventType<K extends EventName> =
       ? DocumentEventMap[StripPassive<K>]
       : Event;
 
+interface PhaseListener {
+  capture: boolean;
+  listener: EventListener;
+}
+
 const delegatorCache = new WeakMap<Target, Delegate>();
 
 /**
@@ -37,7 +42,7 @@ const parseArgs = (
 export class Delegate {
   private readonly baseTarget: Target;
 
-  private readonly listenerCache: Map<string, EventListener>;
+  private readonly listenerCache: Map<string, PhaseListener[]>;
 
   private readonly subscriberCache: Map<string, Subscriber[]>;
 
@@ -52,32 +57,39 @@ export class Delegate {
   }
 
   /**
-   * Registers the native listener for the specified event name.
+   * Registers the native listeners for the specified event name.
    * @param eventName - Name of the event to listen for.
    */
   private attach (eventName: string) {
     const [type, passive] = parseEventName(eventName);
-    const listener = (ev: Event) => {
-      const subsc = this.subscriberCache.get(eventName);
+    const listeners = [true, false].map(capture => ({
+      capture,
+      listener: (ev: Event) => {
+        const subsc = this.subscriberCache.get(eventName);
 
-      if (subsc) {
-        handleEvent(ev, this.baseTarget, subsc);
+        // A bubbling event is handled in the bubble phase, so that inner delegates run first and can stop it.
+        // A non-bubbling event is handled by the capture listener, which is called all along the event path.
+        if (subsc && ev.bubbles !== capture) {
+          handleEvent(ev, this.baseTarget, subsc);
+        }
       }
-    };
+    }));
 
-    this.baseTarget.addEventListener(type, listener, { capture: true, passive });
-    this.listenerCache.set(eventName, listener);
+    for (const { capture, listener } of listeners) {
+      this.baseTarget.addEventListener(type, listener, { capture, passive });
+    }
+    this.listenerCache.set(eventName, listeners);
   }
 
   /**
-   * Removes the subscribers and the native listener for the specified event name.
+   * Removes the subscribers and the native listeners for the specified event name.
    * @param eventName - Name of the event to remove.
    */
   private detach (eventName: string) {
-    const listener = this.listenerCache.get(eventName);
+    const [type] = parseEventName(eventName);
 
-    if (listener) {
-      this.baseTarget.removeEventListener(parseEventName(eventName)[0], listener, { capture: true });
+    for (const { capture, listener } of this.listenerCache.get(eventName) ?? []) {
+      this.baseTarget.removeEventListener(type, listener, { capture });
     }
     this.listenerCache.delete(eventName);
     this.subscriberCache.delete(eventName);
@@ -109,7 +121,7 @@ export class Delegate {
   }
 
   /**
-   * Keeps only the subscribers that satisfy the predicate, and removes the native listener if none are left.
+   * Keeps only the subscribers that satisfy the predicate, and removes the native listeners if none are left.
    * @param eventName - Name of the event to remove subscribers from.
    * @param predicate - Function that returns true for a subscriber to keep.
    */

@@ -62,6 +62,8 @@ export class DelegateEvent<T extends Event = Event> {
 
   private _abort: boolean;
 
+  private readonly _dispatchedEvent: Event;
+
   /**
    * Creates a new DelegateEvent instance.
    * @param ev - The event object that was triggered
@@ -85,6 +87,7 @@ export class DelegateEvent<T extends Event = Event> {
     this.delegateTarget = delegateTarget;
     this._stop = !ev.bubbles;
     this._abort = false;
+    this._dispatchedEvent = ev;
   }
 
   /**
@@ -95,10 +98,14 @@ export class DelegateEvent<T extends Event = Event> {
   }
 
   /**
-   * Stops the propagation of the event.
+   * Stops the propagation of the event. A bubbling event does not reach the outer delegates and native listeners either.
    */
   stopPropagation () {
     this._stop = true;
+    // A non-bubbling event is handled in the capture phase, where a native stop would keep it from its own target.
+    if (this._dispatchedEvent.bubbles) {
+      this._dispatchedEvent.stopPropagation();
+    }
   }
 
   /**
@@ -106,6 +113,9 @@ export class DelegateEvent<T extends Event = Event> {
    */
   stopImmediatePropagation () {
     this._abort = this._stop = true;
+    if (this._dispatchedEvent.bubbles) {
+      this._dispatchedEvent.stopImmediatePropagation();
+    }
   }
 
   get stop () {

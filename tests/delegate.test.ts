@@ -1045,3 +1045,154 @@ describe('event traversal', () => {
     expect(result.counter).toBe(1);
   });
 });
+
+describe('event propagation', () => {
+  const setup = () => {
+    const outer = document.querySelector<HTMLElement>('.div2');
+    const inner = document.querySelector<HTMLElement>('.div1');
+    const input = document.querySelector<HTMLInputElement>('.div1 > input');
+
+    if (!outer || !inner || !input) {
+      throw new Error('Element not available');
+    }
+    return { calls: [] as string[], outer, inner, input };
+  };
+
+  it('should call the handlers of an inner delegate before those of an outer one', () => {
+    const { calls, inner, input } = setup();
+
+    delegate(document).on('click', 'input', () => calls.push('document'));
+    delegate(inner).on('click', 'input', () => calls.push('inner'));
+    input.click();
+
+    expect(calls).toEqual(['inner', 'document']);
+  });
+
+  it('should keep an event stopped by an inner delegate from outer delegates and native listeners', () => {
+    const { calls, outer, inner, input } = setup();
+
+    outer.addEventListener('click', () => calls.push('native'));
+    delegate(document).on('click', 'input', () => calls.push('document'));
+    delegate(inner)
+      .on('click', 'input', evt => {
+        calls.push('inner');
+        evt.stopPropagation();
+      })
+      .on('click', 'input', () => calls.push('inner, same element'));
+    input.click();
+
+    expect(calls).toEqual(['inner', 'inner, same element']);
+  });
+
+  it('should stop only the passive handlers registered later with stopImmediatePropagation', () => {
+    const { calls, outer, input } = setup();
+
+    delegate(document)
+      .on('click', 'input', evt => {
+        calls.push('click');
+        evt.stopImmediatePropagation();
+      })
+      .on('click:passive', 'input', () => calls.push('later passive'));
+    delegate(outer)
+      .on('mousedown:passive', 'input', () => calls.push('earlier passive'))
+      .on('mousedown', 'input', evt => {
+        calls.push('mousedown');
+        evt.stopImmediatePropagation();
+      });
+    input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    input.click();
+
+    expect(calls).toEqual(['earlier passive', 'mousedown', 'click']);
+  });
+
+  it('should call the passive handlers of the same base after stopPropagation', () => {
+    const { calls, input } = setup();
+
+    delegate(document)
+      .on('click', 'input', evt => {
+        calls.push('click');
+        evt.stopPropagation();
+      })
+      .on('click', '.div1', () => calls.push('click, ancestor'))
+      .on('click:passive', '.div1', () => calls.push('passive, ancestor'));
+    input.click();
+
+    expect(calls).toEqual(['click', 'passive, ancestor']);
+  });
+
+  it('should not keep a non-bubbling event from its target when an outer delegate stops it', () => {
+    const { calls, inner, input } = setup();
+
+    input.addEventListener('focus', () => calls.push('native'));
+    delegate(document).on('focus', 'input', evt => {
+      calls.push('document');
+      evt.stopImmediatePropagation();
+    });
+    delegate(inner).on('focus', 'input', () => calls.push('inner'));
+    input.dispatchEvent(new FocusEvent('focus'));
+
+    expect(calls).toEqual(['document', 'inner', 'native']);
+  });
+
+  it('should match a >> chain along the original path after an inner delegate moves the element', () => {
+    const { calls, inner, input } = setup();
+    const aside = document.createElement('aside');
+
+    document.body.append(aside);
+    delegate(inner).on('click', 'input', () => aside.append(input));
+    delegate(document)
+      .on('click', 'aside >> input', () => calls.push('aside'))
+      .on('click', '.div1 >> input', () => calls.push('div1'));
+    input.click();
+
+    expect(calls).toEqual(['div1']);
+  });
+
+  it('should call the outer delegates after an inner one removes the source element of a pierced event', () => {
+    const { calls } = setup();
+    const box1 = document.querySelector<HTMLElement>('.box1');
+    const check1 = box1?.shadowRoot?.querySelector<HTMLInputElement>('.check1');
+
+    if (!box1 || !check1) {
+      throw new Error('Element not available');
+    }
+
+    check1.addEventListener('change', evt => {
+      pierce(box1, evt);
+    });
+    delegate(box1).on('change', '.check1', () => {
+      calls.push('box1');
+      check1.remove();
+    });
+    delegate(document)
+      .on('change', '.div1', () => calls.push('div1'))
+      .on('change', '.box1 >> .check1', () => calls.push('box1 >> check1'))
+      .on('change', () => calls.push('document'));
+    check1.click();
+
+    expect(calls).toEqual(['box1', 'box1 >> check1', 'div1', 'document']);
+  });
+
+  it('should stop the event sent by pierce rather than its source event', () => {
+    const { calls, inner } = setup();
+    const box1 = document.querySelector<HTMLElement>('.box1');
+    const root = box1?.shadowRoot;
+
+    if (!box1 || !root) {
+      throw new Error('Element not available');
+    }
+
+    root.addEventListener('change', () => calls.push('source'));
+    delegate(root).on('change', '.check1', evt => {
+      pierce(box1, evt);
+    });
+    delegate(inner).on('change', '.check1', evt => {
+      calls.push('inner');
+      evt.stopPropagation();
+    });
+    delegate(document).on('change', '.check1', () => calls.push('document'));
+    root.querySelector<HTMLInputElement>('.check1')?.click();
+
+    expect(calls).toEqual(['source', 'inner']);
+  });
+});
